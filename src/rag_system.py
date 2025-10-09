@@ -1,5 +1,12 @@
 """Main RAG system for querying DITA documentation"""
 
+import os
+# Disable ChromaDB telemetry before importing
+os.environ['ANONYMIZED_TELEMETRY'] = 'False'
+
+import warnings
+warnings.filterwarnings('ignore', category=DeprecationWarning)
+
 from pathlib import Path
 from typing import Dict, List
 from langchain.vectorstores import Chroma
@@ -9,10 +16,38 @@ from langchain.chains import RetrievalQA
 from langchain.prompts import PromptTemplate
 from langchain.callbacks.manager import CallbackManager
 from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
+import re
+from langdetect import detect, LangDetectException
+from datetime import datetime
+from logger import get_logger
+from reranker import get_reranker
+from prompt_templates import get_prompt_by_mode
 
 
 class DITARAGSystem:
     """RAG system for querying DITA documentation"""
+
+    def _detect_language(self, text: str) -> str:
+        """
+        Detect the language of the input text using langdetect
+
+        Args:
+            text: Input text to analyze
+
+        Returns:
+            Language code ('fr' or 'en')
+        """
+        try:
+            # Use langdetect library for robust detection
+            lang = detect(text)
+            # Map to supported languages (fr or en)
+            if lang in ['fr', 'en']:
+                return lang
+            # Default to French for other languages (since doc is in French)
+            return 'fr'
+        except LangDetectException:
+            # Fallback to French if detection fails
+            return 'fr'
 
     def __init__(
         self,
@@ -23,7 +58,9 @@ class DITARAGSystem:
         n_gpu_layers: int = 0,
         temperature: float = 0.1,
         max_tokens: int = 2000,
-        retrieval_k: int = 4
+        retrieval_k: int = 4,
+        prompt_mode: str = "default",
+        use_reranker: bool = True
     ):
         """
         Initialize the DITA RAG system
@@ -37,6 +74,8 @@ class DITARAGSystem:
             temperature: LLM temperature
             max_tokens: Maximum tokens to generate
             retrieval_k: Number of documents to retrieve
+            prompt_mode: Prompt mode ('default', 'beginner', 'expert', 'structured')
+            use_reranker: Enable/disable chunk re-ranking
         """
         self.model_path = model_path
         self.chroma_db_path = chroma_db_path
@@ -46,6 +85,12 @@ class DITARAGSystem:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.retrieval_k = retrieval_k
+        self.prompt_mode = prompt_mode
+        self.use_reranker = use_reranker
+
+        # Initialize logger and reranker
+        self.logger = get_logger()
+        self.reranker = get_reranker() if use_reranker else None
 
         # Initialize components
         print("Initializing RAG system...")
@@ -53,7 +98,15 @@ class DITARAGSystem:
         self._init_vectorstore()
         self._init_llm()
         self._init_qa_chain()
-        print("✅ RAG system ready!")
+        print("[SUCCESS] RAG system ready!")
+
+        # Log system initialization
+        self.logger.log_system_event('system_initialized', {
+            'model': str(model_path),
+            'embedding_model': embedding_model,
+            'retrieval_k': retrieval_k,
+            'max_tokens': max_tokens
+        })
 
     def _init_embeddings(self):
         """Initialize embedding model"""
@@ -103,42 +156,26 @@ class DITARAGSystem:
 
     def _init_qa_chain(self):
         """Initialize QA chain with RAG"""
+        # Note: Prompt will be created dynamically based on detected language
+        # in the query() method
+        pass
 
-        # Optimized prompt template for technical documentation
-        template = """Tu es un assistant expert en documentation technique. Utilise les informations suivantes pour répondre à la question de manière précise et structurée.
+    def _create_prompt_template(self, language: str) -> PromptTemplate:
+        """
+        Create prompt template based on detected language and mode
 
-Contexte de la documentation:
-{context}
+        Args:
+            language: Language code ('fr' or 'en')
 
-Question: {question}
-
-Instructions:
-- Réponds en français de manière claire et concise
-- Base-toi uniquement sur les informations fournies dans le contexte
-- Si l'information n'est pas dans le contexte, indique-le clairement
-- Structure ta réponse avec des paragraphes et listes si nécessaire
-- Cite les sources (sections) pertinentes
-
-Réponse:"""
-
-        prompt = PromptTemplate(
-            template=template,
-            input_variables=["context", "question"]
-        )
-
-        self.qa_chain = RetrievalQA.from_chain_type(
-            llm=self.llm,
-            chain_type="stuff",
-            retriever=self.vectorstore.as_retriever(
-                search_kwargs={"k": self.retrieval_k}
-            ),
-            chain_type_kwargs={"prompt": prompt},
-            return_source_documents=True
-        )
+        Returns:
+            PromptTemplate configured for the specified language and mode
+        """
+        # Use advanced prompt templates with few-shot examples
+        return get_prompt_by_mode(language, self.prompt_mode)
 
     def query(self, question: str) -> Dict:
         """
-        Query the RAG system
+        Query the RAG system with automatic language detection and logging
 
         Args:
             question: User question
@@ -146,20 +183,83 @@ Réponse:"""
         Returns:
             Dictionary with answer and source documents
         """
-        print(f"\n🔍 Searching documentation...\n")
+        start_time = datetime.now()
 
-        result = self.qa_chain({"query": question})
+        try:
+            # Detect language
+            language = self._detect_language(question)
+            print(f"\n[DETECTED LANGUAGE: {language.upper()}]")
+            print(f"[SEARCHING] Searching documentation...\n")
 
-        return {
-            "answer": result["result"],
-            "sources": [
+            # Create language-specific prompt
+            prompt = self._create_prompt_template(language)
+
+            # Create QA chain with language-specific prompt
+            qa_chain = RetrievalQA.from_chain_type(
+                llm=self.llm,
+                chain_type="stuff",
+                retriever=self.vectorstore.as_retriever(
+                    search_kwargs={"k": self.retrieval_k}
+                ),
+                chain_type_kwargs={"prompt": prompt},
+                return_source_documents=True
+            )
+
+            # Execute query
+            result = qa_chain.invoke({"query": question})
+
+            # Prepare initial sources
+            sources = [
                 {
-                    "content": doc.page_content[:200] + "...",
+                    "content": doc.page_content,
                     "metadata": doc.metadata
                 }
                 for doc in result["source_documents"]
             ]
-        }
+
+            # Re-rank sources if enabled
+            if self.use_reranker and sources:
+                print(f"[RERANKING] Re-scoring {len(sources)} chunks...")
+                sources = self.reranker.rerank_sources(question, sources, top_k=self.retrieval_k)
+
+            # Truncate content for display
+            display_sources = [
+                {
+                    "content": src["content"][:200] + "...",
+                    "metadata": src["metadata"]
+                }
+                for src in sources
+            ]
+
+            # Calculate response time
+            end_time = datetime.now()
+            response_time = (end_time - start_time).total_seconds()
+
+            answer = result["result"]
+
+            # Log the query
+            self.logger.log_query(
+                question=question,
+                language=language,
+                num_chunks_retrieved=len(display_sources),
+                response_time=response_time,
+                answer_length=len(answer),
+                sources=display_sources
+            )
+
+            return {
+                "answer": answer,
+                "sources": display_sources
+            }
+
+        except Exception as e:
+            # Log error
+            self.logger.log_error(
+                error_type=type(e).__name__,
+                error_message=str(e),
+                context={'question': question}
+            )
+            raise
 
     def search_similar(self, query: str, k: int = 4) -> List[Dict]:
         """

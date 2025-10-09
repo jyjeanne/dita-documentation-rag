@@ -1,0 +1,27 @@
+[project]
+name = "dita-documentation-rag"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4==4.12.3",
+    "chromadb==0.4.24",
+    "gradio==4.19.2",
+    "langchain==0.1.16",
+    "langchain-community==0.0.38",
+    "langdetect>=1.0.9",
+    "lxml==5.2.1",
+    "markdown==3.5.2",
+    "python-dotenv==1.0.1",
+    "pyyaml==6.0.1",
+    "sentence-transformers==2.6.1",
+    "streamlit==1.31.1",
+    "tqdm==4.66.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.2",
+    "black>=24.2.0",
+]

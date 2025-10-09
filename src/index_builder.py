@@ -1,5 +1,12 @@
 """Vector index builder for RAG system"""
 
+import os
+# Disable ChromaDB telemetry before importing
+os.environ['ANONYMIZED_TELEMETRY'] = 'False'
+
+import warnings
+warnings.filterwarnings('ignore', category=DeprecationWarning)
+
 import json
 from pathlib import Path
 from typing import List
@@ -71,13 +78,13 @@ class RAGIndexBuilder:
         Returns:
             Chroma vector store instance
         """
-        print("📚 Loading documents...")
+        print("[LOADING] Loading documents...")
         documents = self.load_chunks()
 
         if not documents:
             raise ValueError("No documents to index")
 
-        print(f"🔄 Creating embeddings for {len(documents)} documents...")
+        print(f"[EMBEDDING] Creating embeddings for {len(documents)} documents...")
         print("This may take a few minutes...")
 
         vectorstore = Chroma.from_documents(
@@ -88,7 +95,7 @@ class RAGIndexBuilder:
         )
 
         vectorstore.persist()
-        print(f"✅ Index created and saved to {self.persist_dir}")
+        print(f"[SUCCESS] Index created and saved to {self.persist_dir}")
 
         return vectorstore
 
@@ -110,7 +117,7 @@ class RAGIndexBuilder:
             collection_name="dita_docs"
         )
 
-        print("✅ Index loaded successfully")
+        print("[SUCCESS] Index loaded successfully")
         return vectorstore
 
 

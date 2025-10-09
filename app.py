@@ -1,5 +1,9 @@
 """Simple CLI application for DITA RAG System"""
 
+import os
+# Disable ChromaDB telemetry
+os.environ['ANONYMIZED_TELEMETRY'] = 'False'
+
 import sys
 from pathlib import Path
 
@@ -134,8 +138,7 @@ def main():
                 print_banner()
                 continue
 
-            # Query the system
-            print("\n🔍 Searching documentation...\n")
+            # Query the system (message will be shown by RAG system)
             result = rag.query(question)
 
             # Display results
