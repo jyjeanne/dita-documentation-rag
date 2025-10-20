@@ -136,6 +136,33 @@ CHUNK_SIZE=1000
 CHUNK_OVERLAP=200
 ```
 
+## 📦 Repository Management
+
+### Tracked vs. Ignored Files
+
+The repository is configured to exclude runtime and local files:
+
+**Tracked (version controlled):**
+- Source code (`src/`, `scripts/`)
+- Configuration templates (`.env.example`)
+- Documentation (`*.md`)
+- Project metadata (`pyproject.toml`, `.gitignore`)
+
+**Ignored (local only):**
+- `logs/` - Runtime log files
+- `data/chroma_db/` - Vector database (regenerated)
+- `data/source_dita/` - Your DITA source files
+- `models/*.gguf` - Downloaded LLM models
+- `.claude/*.local.json` - Personal Claude Code settings
+- `output/` - Processing outputs
+- `nul` - Windows system artifacts
+
+This ensures:
+- Clean repository (no large binary files)
+- Privacy (your data stays local)
+- Portability (easy to share/clone)
+- CI/CD ready (reproducible builds)
+
 ## 📊 System Performance
 
 ### Current Setup
@@ -336,6 +363,7 @@ uv run python scripts/build_index_with_dedup.py
 - [x] Few-shot prompts
 - [x] Multi-criteria re-ranking
 - [x] Chunk deduplication
+- [x] Repository hygiene (.gitignore for runtime/local files)
 
 ### 🔮 Future Enhancements
 - [ ] Neural re-ranker (Cross-Encoder)
