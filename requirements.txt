@@ -19,6 +19,7 @@ markdown==3.5.2
 # Utilities
 python-dotenv==1.0.1
 pyyaml==6.0.1
+tenacity==8.2.3
 tqdm==4.66.2
 
 # Interface (optional)
