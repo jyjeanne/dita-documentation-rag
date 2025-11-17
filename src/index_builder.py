@@ -1,11 +1,9 @@
 """Vector index builder for RAG system"""
 
-import os
-# Disable ChromaDB telemetry before importing
-os.environ['ANONYMIZED_TELEMETRY'] = 'False'
-
 import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning)
+
+# Note: ChromaDB telemetry is disabled in config.py
 
 import json
 from pathlib import Path

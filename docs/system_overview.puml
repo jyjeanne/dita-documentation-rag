@@ -1,0 +1,126 @@
+@startuml DITA RAG System Overview
+
+!theme plain
+skinparam componentStyle rectangle
+skinparam backgroundColor #FEFEFE
+
+title DITA Documentation RAG System - Component Overview
+
+' ============================================================================
+' User Layer
+' ============================================================================
+actor "User" as user
+
+package "User Interfaces" {
+    [CLI Application\napp.py] as cli
+    [Web UI\nStreamlit] as webui
+}
+
+' ============================================================================
+' Application Layer
+' ============================================================================
+package "RAG Engine" {
+    [DITARAGSystem] as rag_engine
+
+    package "Query Processing" {
+        [Language Detection\nlangdetect] as lang_detect
+        [Prompt Templates\nFew-shot Learning] as prompts
+    }
+
+    package "Retrieval & Ranking" {
+        [Vector Retrieval\nChromaDB] as retrieval
+        [Chunk Re-ranker\n5 Criteria Scoring] as reranker
+    }
+
+    [LLM Inference\nPhi-3 Mini / Llama] as llm
+}
+
+' ============================================================================
+' Data Processing Layer
+' ============================================================================
+package "Data Pipeline" {
+    [Document Processor\nDITA/Markdown] as doc_processor
+    [Text Chunker\nRecursiveCharacterTextSplitter] as chunker
+    [Deduplicator\nJaccard + SHA256] as deduplicator
+    [Index Builder\nHuggingFace Embeddings] as indexer
+}
+
+' ============================================================================
+' Storage Layer
+' ============================================================================
+database "ChromaDB\nVector Store" as chromadb
+folder "DITA Sources\n.dita/.ditamap" as dita_files
+folder "LLM Models\n.gguf files" as models
+folder "Logs\nJSON structured" as logs
+
+' ============================================================================
+' Configuration
+' ============================================================================
+file "Configuration\n.env + Config.py" as config
+
+' ============================================================================
+' Connections - User Flow
+' ============================================================================
+user --> cli : Terminal
+user --> webui : Browser\nport 8501
+
+cli --> rag_engine
+webui --> rag_engine
+
+' ============================================================================
+' Connections - Query Processing
+' ============================================================================
+rag_engine --> lang_detect : Detect FR/EN
+rag_engine --> retrieval : Similarity Search
+retrieval --> reranker : Re-rank chunks
+reranker --> prompts : Build prompt
+prompts --> llm : Generate response
+rag_engine --> logs : Log queries
+
+' ============================================================================
+' Connections - Data Pipeline
+' ============================================================================
+dita_files --> doc_processor : Extract content
+doc_processor --> chunker : Split text
+chunker --> deduplicator : Remove duplicates
+deduplicator --> indexer : Embed chunks
+indexer --> chromadb : Persist vectors
+
+' ============================================================================
+' Connections - Resources
+' ============================================================================
+retrieval --> chromadb : Query vectors
+llm --> models : Load GGUF model
+rag_engine --> config : Read settings
+indexer --> config : Read settings
+
+' ============================================================================
+' Notes
+' ============================================================================
+note right of rag_engine
+  **Query Flow:**
+  1. User submits question
+  2. Language auto-detected
+  3. Vector similarity search (k=4)
+  4. Re-rank by 5 criteria
+  5. Few-shot prompt assembly
+  6. LLM generates answer
+  7. Return with sources
+end note
+
+note bottom of chromadb
+  **Storage:**
+  - Embedding: MiniLM-L6-v2
+  - Dimension: 384
+  - ~147 chunks indexed
+end note
+
+note bottom of models
+  **Recommended Model:**
+  Phi-3 Mini Q4
+  - Size: 2.3GB
+  - RAM: 4GB
+  - Response: 3-5s
+end note
+
+@enduml

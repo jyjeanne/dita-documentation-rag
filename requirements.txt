@@ -23,7 +23,6 @@ tqdm==4.66.2
 
 # Interface (optional)
 streamlit==1.31.1
-gradio==4.19.2
 
 # Dev/Test
 pytest==8.0.2

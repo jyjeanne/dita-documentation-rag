@@ -1,11 +1,9 @@
 """Main RAG system for querying DITA documentation"""
 
-import os
-# Disable ChromaDB telemetry before importing
-os.environ['ANONYMIZED_TELEMETRY'] = 'False'
-
 import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning)
+
+# Note: ChromaDB telemetry is disabled in config.py
 
 from pathlib import Path
 from typing import Dict, List
