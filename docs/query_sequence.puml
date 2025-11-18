@@ -1,0 +1,95 @@
+@startuml Query Flow Sequence
+
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam sequenceArrowThickness 2
+skinparam participantBorderColor #2E86AB
+skinparam participantBackgroundColor #A9D6E5
+
+title DITA RAG System - Query Sequence Diagram
+
+actor User as user
+participant "CLI/Web UI" as ui
+participant "DITARAGSystem" as rag
+participant "Language Detector" as lang
+participant "ChromaDB" as chroma
+participant "ChunkReranker" as reranker
+participant "PromptTemplates" as prompts
+participant "LlamaCpp LLM" as llm
+participant "RAGLogger" as logger
+
+== Query Processing ==
+
+user -> ui : Submit question
+activate ui
+
+ui -> rag : query(question, mode="default")
+activate rag
+
+rag -> logger : log_query(question)
+activate logger
+logger --> rag : logged
+deactivate logger
+
+rag -> lang : detect_language(question)
+activate lang
+lang --> rag : "fr" | "en"
+deactivate lang
+
+== Retrieval Phase ==
+
+rag -> chroma : similarity_search(question, k=4)
+activate chroma
+chroma --> rag : List[Document] (4 chunks)
+deactivate chroma
+
+alt Re-ranking Enabled
+    rag -> reranker : rerank(question, chunks, top_k=4)
+    activate reranker
+
+    loop For each chunk
+        reranker -> reranker : calculate_bm25_score()
+        reranker -> reranker : calculate_semantic_overlap()
+        reranker -> reranker : calculate_position_score()
+        reranker -> reranker : calculate_type_score()
+        reranker -> reranker : calculate_length_score()
+    end
+
+    reranker -> reranker : normalize_scores()
+    reranker -> reranker : sort_by_score()
+    reranker --> rag : List[Document] (reranked)
+    deactivate reranker
+end
+
+== Response Generation ==
+
+rag -> prompts : get_prompt_by_mode(language, mode)
+activate prompts
+prompts --> rag : prompt_template (with few-shot examples)
+deactivate prompts
+
+rag -> rag : _create_prompt(context, question, template)
+note right: Assemble context from\nretrieved chunks
+
+rag -> llm : __call__(prompt)
+activate llm
+llm --> rag : generated_answer (streaming)
+deactivate llm
+
+rag -> logger : log_response(answer, response_time)
+activate logger
+logger --> rag : logged
+deactivate logger
+
+rag --> ui : {answer, sources, language, mode}
+deactivate rag
+
+ui --> user : Display answer + sources
+deactivate ui
+
+== Optional: Follow-up ==
+
+user -> ui : Ask follow-up question
+note right: Process repeats\nwith new context
+
+@enduml

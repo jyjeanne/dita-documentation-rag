@@ -3,20 +3,18 @@ Streamlit Web Interface for DITA RAG System
 Simple, user-friendly interface for querying documentation
 """
 
-import os
-# Disable ChromaDB telemetry
-os.environ['ANONYMIZED_TELEMETRY'] = 'False'
-
-import streamlit as st
 import sys
 from pathlib import Path
-from datetime import datetime
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
+from config import Config  # Import config first to set telemetry env vars
+
+import streamlit as st
+from datetime import datetime
+
 from rag_system import DITARAGSystem
-from config import Config
 
 
 # Page configuration

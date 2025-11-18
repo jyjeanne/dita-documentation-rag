@@ -1,0 +1,270 @@
+@startuml DITA RAG System Architecture
+
+!theme plain
+skinparam classAttributeIconSize 0
+skinparam classFontSize 12
+skinparam packageFontSize 14
+skinparam backgroundColor #FEFEFE
+
+title DITA Documentation RAG System - Class Diagram
+
+' ============================================================================
+' Configuration Package
+' ============================================================================
+package "Configuration" #LightYellow {
+    class Config <<singleton>> {
+        {static} +DITA_OT_HOME: str
+        {static} +DITA_SOURCE_DIR: Path
+        {static} +OUTPUT_DIR: Path
+        {static} +CHROMA_DB_PATH: Path
+        {static} +LLM_MODEL_PATH: Path
+        {static} +EMBEDDING_MODEL: str
+        {static} +N_CTX: int
+        {static} +N_GPU_LAYERS: int
+        {static} +TEMPERATURE: float
+        {static} +MAX_TOKENS: int
+        {static} +RETRIEVAL_K: int
+        {static} +CHUNK_SIZE: int
+        {static} +CHUNK_OVERLAP: int
+        --
+        {static} +validate(): bool
+    }
+}
+
+' ============================================================================
+' Core RAG Package
+' ============================================================================
+package "Core RAG System" #LightGreen {
+    class DITARAGSystem {
+        -embeddings: HuggingFaceEmbeddings
+        -vector_store: Chroma
+        -llm: LlamaCpp
+        -prompt_templates: AdvancedPromptTemplates
+        -reranker: ChunkReranker
+        -logger: RAGLogger
+        -k: int
+        -use_reranking: bool
+        --
+        +__init__(use_reranking: bool)
+        +query(question: str, mode: str): Dict
+        -_detect_language(text: str): str
+        -_create_prompt(context: str, question: str, language: str, mode: str): str
+        -_get_streaming_callback(): CallbackManager
+    }
+
+    class RAGIndexBuilder {
+        -embeddings: HuggingFaceEmbeddings
+        -persist_directory: Path
+        -collection_name: str
+        --
+        +__init__(persist_directory: Path, collection_name: str)
+        +build_index(documents: List[Document]): Chroma
+        +load_documents_from_jsonl(file_path: Path): List[Document]
+    }
+}
+
+' ============================================================================
+' Document Processing Package
+' ============================================================================
+package "Document Processing" #LightBlue {
+    class DITADocumentChunker {
+        -chunk_size: int
+        -chunk_overlap: int
+        -text_splitter: RecursiveCharacterTextSplitter
+        --
+        +__init__(chunk_size: int, chunk_overlap: int)
+        +chunk_documents(documents: List[Dict]): List[Dict]
+        -_create_chunks(doc: Dict): List[Dict]
+    }
+
+    class DITADeduplicator {
+        -min_length: int
+        -similarity_threshold: float
+        --
+        +__init__(min_length: int, similarity_threshold: float)
+        +deduplicate(chunks: List[Dict]): List[Dict]
+        -_is_meaningful_content(text: str): bool
+        -remove_exact_duplicates(chunks: List[Dict]): List[Dict]
+        -remove_near_duplicates(chunks: List[Dict]): List[Dict]
+        -_jaccard_similarity(text1: str, text2: str): float
+        -_tokenize(text: str): Set[str]
+    }
+
+    class MarkdownDocumentProcessor {
+        -chunk_size: int
+        -chunk_overlap: int
+        --
+        +__init__(chunk_size: int, chunk_overlap: int)
+        +process_directory(dir_path: Path): List[Document]
+        -_parse_markdown(file_path: Path): List[Document]
+    }
+}
+
+' ============================================================================
+' Quality Enhancement Package
+' ============================================================================
+package "Quality Enhancement" #LightPink {
+    class ChunkReranker {
+        -weights: Dict[str, float]
+        --
+        +__init__()
+        +rerank(query: str, chunks: List[Document], top_k: int): List[Document]
+        -_calculate_bm25_score(query: str, text: str): float
+        -_calculate_semantic_overlap(query: str, text: str): float
+        -_calculate_position_score(index: int, total: int): float
+        -_calculate_type_score(doc_type: str): float
+        -_calculate_length_score(text: str): float
+        -_normalize_scores(scores: List[float]): List[float]
+    }
+
+    class AdvancedPromptTemplates {
+        -prompts_fr: Dict[str, str]
+        -prompts_en: Dict[str, str]
+        --
+        +__init__()
+        +get_prompt_by_mode(language: str, mode: str): str
+        +get_available_modes(): List[str]
+        -_create_default_prompt_fr(): str
+        -_create_beginner_prompt_fr(): str
+        -_create_expert_prompt_fr(): str
+        -_create_structured_prompt_fr(): str
+        -_create_default_prompt_en(): str
+        -_create_beginner_prompt_en(): str
+        -_create_expert_prompt_en(): str
+        -_create_structured_prompt_en(): str
+    }
+}
+
+' ============================================================================
+' Logging Package
+' ============================================================================
+package "Logging & Monitoring" #LightCyan {
+    class RAGLogger {
+        -log_dir: Path
+        -json_logger: Logger
+        -console_logger: Logger
+        --
+        +__init__(log_dir: Path)
+        +log_query(question: str, language: str, sources_count: int): None
+        +log_response(answer: str, response_time: float): None
+        +log_error(error: str, context: Dict): None
+        +log_metrics(metrics: Dict): None
+        -_setup_json_logger(): Logger
+        -_setup_console_logger(): Logger
+        -_get_log_file_path(): Path
+    }
+
+    class "get_logger()" <<function>> {
+        +__call__(): RAGLogger
+    }
+}
+
+' ============================================================================
+' User Interfaces Package
+' ============================================================================
+package "User Interfaces" #LightGray {
+    class "app.py (CLI)" <<script>> {
+        +main(): None
+        +print_banner(): None
+        +interactive_loop(): None
+    }
+
+    class "web_ui.py (Streamlit)" <<script>> {
+        +main(): None
+        +render_sidebar(): None
+        +render_chat(): None
+        +handle_query(question: str): Dict
+    }
+}
+
+' ============================================================================
+' External Dependencies
+' ============================================================================
+package "External Dependencies" #Wheat {
+    class HuggingFaceEmbeddings <<external>> {
+        +model_name: str
+        +embed_documents(texts: List[str]): List[List[float]]
+        +embed_query(text: str): List[float]
+    }
+
+    class Chroma <<external>> {
+        +persist_directory: str
+        +collection_name: str
+        +similarity_search(query: str, k: int): List[Document]
+        +add_documents(documents: List[Document]): None
+        +persist(): None
+    }
+
+    class LlamaCpp <<external>> {
+        +model_path: str
+        +n_ctx: int
+        +n_gpu_layers: int
+        +temperature: float
+        +max_tokens: int
+        +__call__(prompt: str): str
+    }
+
+    class RecursiveCharacterTextSplitter <<external>> {
+        +chunk_size: int
+        +chunk_overlap: int
+        +split_text(text: str): List[str]
+    }
+
+    class Document <<external>> {
+        +page_content: str
+        +metadata: Dict
+    }
+}
+
+' ============================================================================
+' Relationships
+' ============================================================================
+
+' Core RAG System relationships
+DITARAGSystem --> Config : uses
+DITARAGSystem *-- HuggingFaceEmbeddings : embeddings
+DITARAGSystem *-- Chroma : vector_store
+DITARAGSystem *-- LlamaCpp : llm
+DITARAGSystem *-- AdvancedPromptTemplates : prompts
+DITARAGSystem *-- ChunkReranker : reranker
+DITARAGSystem *-- RAGLogger : logger
+
+RAGIndexBuilder --> Config : uses
+RAGIndexBuilder *-- HuggingFaceEmbeddings : embeddings
+RAGIndexBuilder --> Chroma : creates
+RAGIndexBuilder --> Document : processes
+
+' Document Processing relationships
+DITADocumentChunker *-- RecursiveCharacterTextSplitter : splitter
+DITADocumentChunker --> Document : produces
+DITADeduplicator --> Document : filters
+
+MarkdownDocumentProcessor --> Config : uses
+MarkdownDocumentProcessor --> Document : produces
+
+' Quality Enhancement relationships
+ChunkReranker --> Document : reranks
+
+' Logging relationships
+RAGLogger --> Config : uses
+"get_logger()" ..> RAGLogger : creates
+
+' User Interface relationships
+"app.py (CLI)" --> DITARAGSystem : uses
+"app.py (CLI)" --> Config : uses
+"web_ui.py (Streamlit)" --> DITARAGSystem : uses
+"web_ui.py (Streamlit)" --> Config : uses
+
+' Processing Pipeline (data flow)
+note right of DITADocumentChunker
+  **Processing Pipeline:**
+  1. Raw DITA docs
+  2. Chunking
+  3. Deduplication
+  4. Indexing
+end note
+
+DITADocumentChunker ..> DITADeduplicator : feeds into
+DITADeduplicator ..> RAGIndexBuilder : feeds into
+
+@enduml

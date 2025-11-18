@@ -1,17 +1,13 @@
 """Simple CLI application for DITA RAG System"""
 
-import os
-# Disable ChromaDB telemetry
-os.environ['ANONYMIZED_TELEMETRY'] = 'False'
-
 import sys
 from pathlib import Path
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
+from config import Config  # Import config first to set telemetry env vars
 from rag_system import DITARAGSystem
-from config import Config
 
 
 def print_banner():

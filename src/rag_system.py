@@ -1,14 +1,12 @@
 """Main RAG system for querying DITA documentation"""
 
-import os
-# Disable ChromaDB telemetry before importing
-os.environ['ANONYMIZED_TELEMETRY'] = 'False'
-
 import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning)
 
+# Note: ChromaDB telemetry is disabled in config.py
+
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Any, Optional
 from langchain.vectorstores import Chroma
 from langchain.embeddings import HuggingFaceEmbeddings
 from langchain.llms import LlamaCpp
@@ -16,54 +14,37 @@ from langchain.chains import RetrievalQA
 from langchain.prompts import PromptTemplate
 from langchain.callbacks.manager import CallbackManager
 from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
-import re
 from langdetect import detect, LangDetectException
 from datetime import datetime
-from logger import get_logger
-from reranker import get_reranker
+import hashlib
+
+from logger import RAGLogger
+from reranker import ChunkReranker
 from prompt_templates import get_prompt_by_mode
 
 
 class DITARAGSystem:
-    """RAG system for querying DITA documentation"""
-
-    def _detect_language(self, text: str) -> str:
-        """
-        Detect the language of the input text using langdetect
-
-        Args:
-            text: Input text to analyze
-
-        Returns:
-            Language code ('fr' or 'en')
-        """
-        try:
-            # Use langdetect library for robust detection
-            lang = detect(text)
-            # Map to supported languages (fr or en)
-            if lang in ['fr', 'en']:
-                return lang
-            # Default to French for other languages (since doc is in French)
-            return 'fr'
-        except LangDetectException:
-            # Fallback to French if detection fails
-            return 'fr'
+    """RAG system for querying DITA documentation with dependency injection support"""
 
     def __init__(
         self,
         model_path: str,
         chroma_db_path: str,
         embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
-        n_ctx: int = 4096,
+        n_ctx: int = 2048,
         n_gpu_layers: int = 0,
         temperature: float = 0.1,
-        max_tokens: int = 2000,
+        max_tokens: int = 200,
         retrieval_k: int = 4,
         prompt_mode: str = "default",
-        use_reranker: bool = True
+        use_reranker: bool = True,
+        logger: Optional[RAGLogger] = None,
+        reranker: Optional[ChunkReranker] = None,
+        cache_enabled: bool = True,
+        cache_max_size: int = 100
     ):
         """
-        Initialize the DITA RAG system
+        Initialize the DITA RAG system with dependency injection
 
         Args:
             model_path: Path to GGUF model file
@@ -76,6 +57,10 @@ class DITARAGSystem:
             retrieval_k: Number of documents to retrieve
             prompt_mode: Prompt mode ('default', 'beginner', 'expert', 'structured')
             use_reranker: Enable/disable chunk re-ranking
+            logger: Optional injected logger instance
+            reranker: Optional injected reranker instance
+            cache_enabled: Enable query result caching
+            cache_max_size: Maximum cache size
         """
         self.model_path = model_path
         self.chroma_db_path = chroma_db_path
@@ -87,17 +72,23 @@ class DITARAGSystem:
         self.retrieval_k = retrieval_k
         self.prompt_mode = prompt_mode
         self.use_reranker = use_reranker
+        self.cache_enabled = cache_enabled
 
-        # Initialize logger and reranker
-        self.logger = get_logger()
-        self.reranker = get_reranker() if use_reranker else None
+        # Dependency injection: use provided instances or create defaults
+        self.logger = logger if logger is not None else RAGLogger()
+        self.reranker = reranker if (reranker is not None and use_reranker) else (
+            ChunkReranker() if use_reranker else None
+        )
+
+        # Query cache
+        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._cache_max_size = cache_max_size
 
         # Initialize components
         print("Initializing RAG system...")
         self._init_embeddings()
         self._init_vectorstore()
         self._init_llm()
-        self._init_qa_chain()
         print("[SUCCESS] RAG system ready!")
 
         # Log system initialization
@@ -105,10 +96,12 @@ class DITARAGSystem:
             'model': str(model_path),
             'embedding_model': embedding_model,
             'retrieval_k': retrieval_k,
-            'max_tokens': max_tokens
+            'max_tokens': max_tokens,
+            'use_reranker': use_reranker,
+            'cache_enabled': cache_enabled
         })
 
-    def _init_embeddings(self):
+    def _init_embeddings(self) -> None:
         """Initialize embedding model"""
         print(f"Loading embedding model: {self.embedding_model_name}")
         self.embeddings = HuggingFaceEmbeddings(
@@ -117,8 +110,8 @@ class DITARAGSystem:
             encode_kwargs={'normalize_embeddings': True}
         )
 
-    def _init_vectorstore(self):
-        """Load vector store"""
+    def _init_vectorstore(self) -> None:
+        """Load vector store from disk"""
         print(f"Loading vector store from: {self.chroma_db_path}")
 
         if not Path(self.chroma_db_path).exists():
@@ -133,8 +126,8 @@ class DITARAGSystem:
             collection_name="dita_docs"
         )
 
-    def _init_llm(self):
-        """Initialize local LLM"""
+    def _init_llm(self) -> None:
+        """Initialize local LLM with streaming callback"""
         print(f"Loading LLM model: {self.model_path}")
 
         if not Path(self.model_path).exists():
@@ -154,11 +147,23 @@ class DITARAGSystem:
             repeat_penalty=1.1
         )
 
-    def _init_qa_chain(self):
-        """Initialize QA chain with RAG"""
-        # Note: Prompt will be created dynamically based on detected language
-        # in the query() method
-        pass
+    def _detect_language(self, text: str) -> str:
+        """
+        Detect the language of the input text
+
+        Args:
+            text: Input text to analyze
+
+        Returns:
+            Language code ('fr' or 'en')
+        """
+        try:
+            lang = detect(text)
+            if lang in ['fr', 'en']:
+                return lang
+            return 'fr'
+        except LangDetectException:
+            return 'fr'
 
     def _create_prompt_template(self, language: str) -> PromptTemplate:
         """
@@ -170,31 +175,70 @@ class DITARAGSystem:
         Returns:
             PromptTemplate configured for the specified language and mode
         """
-        # Use advanced prompt templates with few-shot examples
         return get_prompt_by_mode(language, self.prompt_mode)
 
-    def query(self, question: str) -> Dict:
+    def _get_cache_key(self, question: str, mode: str) -> str:
+        """Generate cache key for a query"""
+        content = f"{question}|{mode}"
+        return hashlib.md5(content.encode()).hexdigest()
+
+    def _check_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
+        """Check if result is in cache"""
+        if not self.cache_enabled:
+            return None
+        return self._cache.get(cache_key)
+
+    def _store_cache(self, cache_key: str, result: Dict[str, Any]) -> None:
+        """Store result in cache"""
+        if not self.cache_enabled:
+            return
+        if len(self._cache) >= self._cache_max_size:
+            first_key = next(iter(self._cache))
+            del self._cache[first_key]
+        self._cache[cache_key] = result
+
+    def query(
+        self,
+        question: str,
+        mode: Optional[str] = None,
+        use_cache: bool = True
+    ) -> Dict[str, Any]:
         """
         Query the RAG system with automatic language detection and logging
 
         Args:
             question: User question
+            mode: Override prompt mode (uses instance default if None)
+            use_cache: Whether to use cache for this query
 
         Returns:
-            Dictionary with answer and source documents
+            Dictionary with 'answer', 'sources', 'language', 'mode', 'response_time' keys
         """
+        if not question or len(question.strip()) < 3:
+            raise ValueError("Question must be at least 3 characters long")
+
+        question = question.strip()
+        if len(question) > 5000:
+            raise ValueError("Question exceeds maximum length of 5000 characters")
+
+        effective_mode = mode if mode is not None else self.prompt_mode
+        cache_key = self._get_cache_key(question, effective_mode)
+
+        if use_cache:
+            cached_result = self._check_cache(cache_key)
+            if cached_result is not None:
+                print("[CACHE HIT] Returning cached result")
+                return cached_result
+
         start_time = datetime.now()
 
         try:
-            # Detect language
             language = self._detect_language(question)
             print(f"\n[DETECTED LANGUAGE: {language.upper()}]")
             print(f"[SEARCHING] Searching documentation...\n")
 
-            # Create language-specific prompt
             prompt = self._create_prompt_template(language)
 
-            # Create QA chain with language-specific prompt
             qa_chain = RetrievalQA.from_chain_type(
                 llm=self.llm,
                 chain_type="stuff",
@@ -205,11 +249,9 @@ class DITARAGSystem:
                 return_source_documents=True
             )
 
-            # Execute query
             result = qa_chain.invoke({"query": question})
 
-            # Prepare initial sources
-            sources = [
+            sources: List[Dict[str, Any]] = [
                 {
                     "content": doc.page_content,
                     "metadata": doc.metadata
@@ -217,27 +259,22 @@ class DITARAGSystem:
                 for doc in result["source_documents"]
             ]
 
-            # Re-rank sources if enabled
-            if self.use_reranker and sources:
+            if self.use_reranker and self.reranker and sources:
                 print(f"[RERANKING] Re-scoring {len(sources)} chunks...")
                 sources = self.reranker.rerank_sources(question, sources, top_k=self.retrieval_k)
 
-            # Truncate content for display
-            display_sources = [
+            display_sources: List[Dict[str, Any]] = [
                 {
-                    "content": src["content"][:200] + "...",
+                    "content": src["content"][:200] + "..." if len(src["content"]) > 200 else src["content"],
                     "metadata": src["metadata"]
                 }
                 for src in sources
             ]
 
-            # Calculate response time
             end_time = datetime.now()
             response_time = (end_time - start_time).total_seconds()
-
             answer = result["result"]
 
-            # Log the query
             self.logger.log_query(
                 question=question,
                 language=language,
@@ -247,54 +284,62 @@ class DITARAGSystem:
                 sources=display_sources
             )
 
-            return {
+            query_result = {
                 "answer": answer,
-                "sources": display_sources
+                "sources": display_sources,
+                "language": language,
+                "mode": effective_mode,
+                "response_time": response_time
             }
 
+            if use_cache:
+                self._store_cache(cache_key, query_result)
+
+            return query_result
+
         except Exception as e:
-            # Log error
             self.logger.log_error(
                 error_type=type(e).__name__,
                 error_message=str(e),
-                context={'question': question}
+                context={'question': question, 'mode': effective_mode}
             )
             raise
 
-    def search_similar(self, query: str, k: int = 4) -> List[Dict]:
-        """
-        Search for similar documents without LLM generation
+    def search_similar(self, query: str, k: int = 4) -> List[Dict[str, Any]]:
+        """Search for similar documents without LLM generation"""
+        if not query or len(query.strip()) < 3:
+            raise ValueError("Query must be at least 3 characters long")
 
-        Args:
-            query: Search query
-            k: Number of results to return
-
-        Returns:
-            List of similar documents with metadata
-        """
         docs = self.vectorstore.similarity_search(query, k=k)
-
         return [
-            {
-                "content": doc.page_content,
-                "metadata": doc.metadata
-            }
+            {"content": doc.page_content, "metadata": doc.metadata}
             for doc in docs
         ]
 
+    def clear_cache(self) -> None:
+        """Clear the query cache"""
+        self._cache.clear()
+        print(f"[CACHE] Cache cleared")
 
-def main():
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Get cache statistics"""
+        return {
+            "size": len(self._cache),
+            "max_size": self._cache_max_size,
+            "enabled": self.cache_enabled
+        }
+
+
+def main() -> None:
     """Main entry point for RAG system"""
     from config import Config
 
-    # Validate configuration
     try:
         Config.validate()
     except ValueError as e:
-        print(f"❌ Configuration error: {e}")
+        print(f"Configuration error: {e}")
         return
 
-    # Initialize RAG system
     rag = DITARAGSystem(
         model_path=str(Config.LLM_MODEL_PATH),
         chroma_db_path=str(Config.CHROMA_DB_PATH),
@@ -303,17 +348,20 @@ def main():
         n_gpu_layers=Config.N_GPU_LAYERS,
         temperature=Config.TEMPERATURE,
         max_tokens=Config.MAX_TOKENS,
-        retrieval_k=Config.RETRIEVAL_K
+        retrieval_k=Config.RETRIEVAL_K,
+        prompt_mode=Config.DEFAULT_PROMPT_MODE,
+        use_reranker=Config.USE_RERANKING,
+        cache_enabled=Config.CACHE_ENABLED,
+        cache_max_size=Config.CACHE_MAX_SIZE
     )
 
-    # Interactive query loop
-    print("\n" + "="*80)
+    print("\n" + "=" * 80)
     print("DITA RAG System - Ready to answer questions!")
     print("Type 'exit' or 'quit' to stop")
-    print("="*80 + "\n")
+    print("=" * 80 + "\n")
 
     while True:
-        question = input("\n📝 Your question: ").strip()
+        question = input("\nYour question: ").strip()
 
         if question.lower() in ['exit', 'quit', 'q']:
             print("Goodbye!")
@@ -325,16 +373,16 @@ def main():
         try:
             result = rag.query(question)
 
-            print("\n" + "="*80)
-            print("📄 SOURCES:")
+            print("\n" + "=" * 80)
+            print("SOURCES:")
             for i, source in enumerate(result["sources"], 1):
                 print(f"\n{i}. {source['metadata'].get('section', 'N/A')}")
                 print(f"   File: {source['metadata'].get('source_file', 'N/A')}")
 
-            print("\n" + "="*80 + "\n")
+            print("\n" + "=" * 80 + "\n")
 
         except Exception as e:
-            print(f"\n❌ Error: {e}\n")
+            print(f"\nError: {e}\n")
 
 
 if __name__ == "__main__":
